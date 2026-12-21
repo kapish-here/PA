@@ -38,6 +38,7 @@ import type {
 } from "@/lib/types";
 
 const STORE_KEY = "tasks.workspaceId";
+const KEY_STORE = "tasks.accessKey";
 const PANES: { id: Pane; label: string }[] = [
   { id: "tasks", label: "Tasks" },
   { id: "day", label: "Day" },
@@ -78,6 +79,7 @@ function minutesOnDay(moments: Moment[], dayKey: string, pred: (m: Moment) => bo
 export function TasksApp() {
   const [workspace, setWorkspace] = useState<Workspace | null>(null);
   const [workspaceId, setWorkspaceId] = useState("");
+  const [accessKey, setAccessKey] = useState("");
   const [syncToken, setSyncToken] = useState("");
   const [sync, setSync] = useState<SyncStatus | null>(null);
   const [now, setNow] = useState(() => new Date());
@@ -111,10 +113,10 @@ export function TasksApp() {
   }, []);
 
   useEffect(() => {
-    if (!workspaceId) return;
+    if (!workspaceId || !accessKey) return;
     const t = window.setInterval(() => void pull(false), 5000);
     return () => window.clearInterval(t);
-  }, [workspaceId]);
+  }, [workspaceId, accessKey]);
 
   useEffect(() => {
     if (!workspace) return;
@@ -127,43 +129,60 @@ export function TasksApp() {
     if (due[0]) setToast(`Reminder: ${due[0].title}`);
   }, [now, workspace]);
 
+  function authHeaders(id = workspaceId, key = accessKey): HeadersInit {
+    return { "x-workspace-id": id, "x-workspace-key": key };
+  }
+
   async function boot() {
     const params = new URLSearchParams(window.location.search);
+    const hash = new URLSearchParams(window.location.hash.replace(/^#/, ""));
     const fromUrl = params.get("w");
     const stored = fromUrl || localStorage.getItem(STORE_KEY) || "";
-    if (stored) {
-      const res = await fetch("/api/workspace", { headers: { "x-workspace-id": stored } });
+    const key = hash.get("k") || localStorage.getItem(KEY_STORE) || "";
+    if (stored && key) {
+      const res = await fetch("/api/workspace", { headers: authHeaders(stored, key) });
       if (res.ok) {
         const data = await res.json();
-        applyServer(data);
+        applyServer(data, key);
         return;
       }
     }
     const created = await fetch("/api/workspace", { method: "POST" });
+    if (!created.ok) {
+      setToast("Could not open a workspace. Try again in a few minutes.");
+      return;
+    }
     const data = await created.json();
-    applyServer(data);
+    applyServer(data, data.accessKey || "");
   }
 
-  function applyServer(data: { id: string; syncToken: string; workspace: Workspace; sync: SyncStatus; updatedAt?: string }) {
+  function applyServer(
+    data: { id: string; accessKey?: string; syncToken?: string; workspace: Workspace; sync: SyncStatus; updatedAt?: string },
+    key: string,
+  ) {
+    const nextKey = data.accessKey || key;
     setWorkspaceId(data.id);
-    setSyncToken(data.syncToken);
+    setAccessKey(nextKey);
+    if (data.syncToken) setSyncToken(data.syncToken);
     setWorkspace(data.workspace);
     setSync(data.sync);
     setNameDraft(data.workspace.profile.name);
     updatedAt.current = data.updatedAt || "";
     localStorage.setItem(STORE_KEY, data.id);
+    localStorage.setItem(KEY_STORE, nextKey);
     const url = new URL(window.location.href);
     url.searchParams.set("w", data.id);
+    url.hash = `k=${nextKey}`;
     window.history.replaceState({}, "", url);
   }
 
   async function pull(force: boolean) {
-    if (!workspaceId) return;
-    const res = await fetch("/api/workspace", { headers: { "x-workspace-id": workspaceId } });
+    if (!workspaceId || !accessKey) return;
+    const res = await fetch("/api/workspace", { headers: authHeaders() });
     if (!res.ok) return;
     const data = await res.json();
     setSync(data.sync);
-    setSyncToken(data.syncToken);
+    if (data.syncToken) setSyncToken(data.syncToken);
     if (dirty.current && !force) return;
     if (force || (data.updatedAt && data.updatedAt !== updatedAt.current)) {
       setWorkspace(data.workspace);
@@ -180,7 +199,7 @@ export function TasksApp() {
       saveTimer.current = window.setTimeout(() => {
         void fetch("/api/workspace", {
           method: "PUT",
-          headers: { "content-type": "application/json", "x-workspace-id": workspaceId },
+          headers: { "content-type": "application/json", ...authHeaders() },
           body: JSON.stringify({ workspace: next }),
         }).then(async (res) => {
           if (res.ok) {
@@ -207,7 +226,7 @@ export function TasksApp() {
   if (!workspace) {
     return (
       <div className="app" data-theme="dark">
-        <p className="muted" style={{ padding: 32 }}>Opening your workspace…</p>
+        <p className="muted" style={{ padding: 32 }}>{toast || "Opening your workspace…"}</p>
       </div>
     );
   }
@@ -456,6 +475,7 @@ export function TasksApp() {
           ws={ws}
           now={now}
           workspaceId={workspaceId}
+          accessKey={accessKey}
           syncToken={syncToken}
           sync={sync}
           onClose={() => setModal(null)}
@@ -480,7 +500,10 @@ export function TasksApp() {
           }
           onSaveMoment={(moment) => update((c) => ({ ...c, moments: [...c.moments, moment] }))}
           onRegenerate={async () => {
-            const res = await fetch("/api/sync/token", { method: "POST", headers: { "x-workspace-id": workspaceId } });
+            const res = await fetch("/api/sync/token", {
+              method: "POST",
+              headers: { ...authHeaders(), authorization: `Bearer ${syncToken}` },
+            });
             const data = await res.json();
             if (data.syncToken) setSyncToken(data.syncToken);
           }}
@@ -627,7 +650,7 @@ export function TasksApp() {
     const text = await file.text();
     const res = await fetch("/api/workspace", {
       method: "PUT",
-      headers: { "content-type": "application/json", "x-workspace-id": workspaceId },
+      headers: { "content-type": "application/json", ...authHeaders() },
       body: text,
     });
     if (res.ok) {
@@ -1233,6 +1256,7 @@ function ModalHost(props: {
   ws: Workspace;
   now: Date;
   workspaceId: string;
+  accessKey: string;
   syncToken: string;
   sync: SyncStatus | null;
   onClose: () => void;
@@ -1256,7 +1280,8 @@ function ModalHost(props: {
   const [draft, setDraft] = useState<Commitment | null>(editing || null);
   const eventDraft = modal.kind === "event" ? ws.events.find((e) => e.id === modal.id) : undefined;
   const moment = modal.kind === "detail" ? ws.moments.find((m) => m.id === modal.momentId) : undefined;
-  const workspaceUrl = typeof window !== "undefined" ? `${window.location.origin}/?w=${props.workspaceId}` : "";
+  const workspaceUrl =
+    typeof window !== "undefined" ? `${window.location.origin}/?w=${props.workspaceId}#k=${props.accessKey}` : "";
   const setup = `curl -X POST "$TASKS_URL/api/sync" -H "Authorization: Bearer $TASKS_SYNC_TOKEN" -H "Content-Type: application/json" --data-binary @kirana-tasks.json`;
 
   return (
