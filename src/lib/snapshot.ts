@@ -1,6 +1,6 @@
 import { bearerToken } from "./ids";
 import { applyKiranaPayload } from "./kirana";
-import { clientKey, MAX_PAYLOAD_BYTES, payloadTooLarge, rateLimit, tooMany } from "./limits";
+import { clientKey, rateLimit, readLimitedText, tooMany } from "./limits";
 import { getWorkspaceByToken, saveSnapshot, statusFrom } from "./store";
 
 function json(data: unknown, status = 200) {
@@ -36,12 +36,11 @@ export async function handleSnapshot(request: Request) {
   const row = await getWorkspaceByToken(token);
   if (!row) return json({ error: "invalid token" }, 401);
 
-  if (payloadTooLarge(request)) return json({ error: "payload too large" }, 413);
-  const text = await request.text();
-  if (text.length > MAX_PAYLOAD_BYTES) return json({ error: "payload too large" }, 413);
+  const limited = await readLimitedText(request);
+  if (!limited.ok) return json({ error: "payload too large" }, 413);
   let body: unknown;
   try {
-    body = JSON.parse(text);
+    body = JSON.parse(limited.text);
   } catch {
     return json({ error: "invalid json" }, 400);
   }

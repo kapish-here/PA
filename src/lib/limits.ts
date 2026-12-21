@@ -9,8 +9,47 @@ export function clientKey(request: Request): string {
 }
 
 export function payloadTooLarge(request: Request, maxBytes = MAX_PAYLOAD_BYTES): boolean {
-  const length = Number(request.headers.get("content-length") ?? "");
-  return Number.isFinite(length) && length > maxBytes;
+  const header = request.headers.get("content-length");
+  if (header === null) return false;
+  const length = Number(header);
+  return !Number.isFinite(length) || length < 0 || length > maxBytes;
+}
+
+export async function readLimitedText(
+  request: Request,
+  maxBytes = MAX_PAYLOAD_BYTES,
+): Promise<{ ok: true; text: string } | { ok: false }> {
+  if (payloadTooLarge(request, maxBytes)) {
+    await request.body?.cancel().catch(() => undefined);
+    return { ok: false };
+  }
+  if (!request.body) return { ok: true, text: "" };
+  const reader = request.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!value) continue;
+      total += value.byteLength;
+      if (total > maxBytes) {
+        await reader.cancel().catch(() => undefined);
+        return { ok: false };
+      }
+      chunks.push(value);
+    }
+  } catch {
+    await reader.cancel().catch(() => undefined);
+    return { ok: false };
+  }
+  const merged = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    merged.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return { ok: true, text: new TextDecoder().decode(merged) };
 }
 
 export function rateLimit(key: string, limit: number, windowMs: number): boolean {

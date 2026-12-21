@@ -1,5 +1,5 @@
 import { sql } from "./db";
-import { randomId } from "./ids";
+import { hashAccessKey, isAccessKey, randomId, secretsMatch } from "./ids";
 import { coerceWorkspace } from "./kirana";
 import { createSampleWorkspace } from "./sample";
 import type { SyncStatus, Workspace } from "./types";
@@ -15,6 +15,14 @@ export type WorkspaceRow = {
 };
 
 const CONNECTED_MS = 15 * 60 * 1000;
+const MAX_WORKSPACES = 100;
+
+export class WorkspaceLimitError extends Error {
+  constructor() {
+    super("workspace limit reached");
+    this.name = "WorkspaceLimitError";
+  }
+}
 
 function parsePayload(value: unknown): Workspace {
   if (typeof value === "string") {
@@ -63,18 +71,34 @@ export function statusFrom(row: WorkspaceRow | null): SyncStatus {
   };
 }
 
-export async function createWorkspace(seed?: unknown): Promise<WorkspaceRow> {
+export async function createWorkspace(seed?: unknown): Promise<{ row: WorkspaceRow; accessKey: string }> {
+  const counts = await sql<{ count: number | string }>("select count(*)::int as count from workspaces");
+  if (Number(counts[0]?.count ?? 0) >= MAX_WORKSPACES) throw new WorkspaceLimitError();
   const id = randomId(16);
   const token = randomId(24);
+  const accessKey = randomId(32);
   const payload = seed ? coerceWorkspace(seed) : createSampleWorkspace();
   await sql(
-    `insert into workspaces (id, payload, sync_token, updated_at)
-     values ($1, $2::jsonb, $3, now())`,
-    [id, JSON.stringify(payload), token],
+    `insert into workspaces (id, payload, sync_token, access_key_hash, updated_at)
+     values ($1, $2::jsonb, $3, $4, now())`,
+    [id, JSON.stringify(payload), token, hashAccessKey(accessKey)],
   );
   const row = await getWorkspace(id);
   if (!row) throw new Error("workspace create failed");
-  return row;
+  return { row, accessKey };
+}
+
+export async function getAuthorizedWorkspace(id: string, accessKey: string): Promise<WorkspaceRow | null> {
+  if (!isAccessKey(accessKey)) return null;
+  const rows = await sql<Record<string, unknown>>(
+    `select id, payload, sync_token, access_key_hash, last_synced_at, companion_version, device_name, updated_at
+     from workspaces where id = $1`,
+    [id],
+  );
+  const record = rows[0];
+  if (!record) return null;
+  if (!secretsMatch(String(record.access_key_hash || ""), hashAccessKey(accessKey))) return null;
+  return rowFrom(record);
 }
 
 export async function getWorkspace(id: string): Promise<WorkspaceRow | null> {
@@ -102,10 +126,17 @@ export async function saveWorkspace(id: string, payload: Workspace): Promise<voi
   ]);
 }
 
-export async function regenerateToken(id: string): Promise<string> {
+export async function regenerateToken(id: string, currentToken: string): Promise<string | null> {
+  const row = await getWorkspace(id);
+  if (!row || !secretsMatch(row.sync_token, currentToken)) return null;
   const token = randomId(24);
-  await sql(`update workspaces set sync_token = $2, updated_at = now() where id = $1`, [id, token]);
-  return token;
+  const updated = await sql<{ sync_token: string }>(
+    `update workspaces set sync_token = $2, updated_at = now()
+     where id = $1 and sync_token = $3
+     returning sync_token`,
+    [id, token, currentToken],
+  );
+  return updated[0]?.sync_token ?? null;
 }
 
 export async function saveSnapshot(

@@ -1,7 +1,7 @@
-import { createWorkspace, getWorkspace, saveWorkspace, statusFrom } from "@/lib/store";
-import { isWorkspaceId } from "@/lib/ids";
+import { createWorkspace, getAuthorizedWorkspace, saveWorkspace, statusFrom, WorkspaceLimitError } from "@/lib/store";
+import { isAccessKey, isWorkspaceId } from "@/lib/ids";
 import { coerceWorkspace } from "@/lib/kirana";
-import { clientKey, MAX_PAYLOAD_BYTES, payloadTooLarge, rateLimit, tooMany } from "@/lib/limits";
+import { clientKey, rateLimit, readLimitedText, tooMany } from "@/lib/limits";
 
 export const dynamic = "force-dynamic";
 
@@ -12,39 +12,48 @@ function json(data: unknown, status = 200) {
   });
 }
 
-function workspaceId(request: Request): string | null {
-  const header = request.headers.get("x-workspace-id")?.trim() ?? "";
-  return isWorkspaceId(header) ? header : null;
+function credentials(request: Request): { id: string; key: string } | null {
+  const id = request.headers.get("x-workspace-id")?.trim() ?? "";
+  const key = request.headers.get("x-workspace-key")?.trim() ?? "";
+  if (!isWorkspaceId(id) || !isAccessKey(key)) return null;
+  return { id, key };
 }
 
 export async function POST(request: Request) {
   if (!rateLimit(`create:${clientKey(request)}`, 8, 10 * 60 * 1000)) return tooMany(600);
-  if (payloadTooLarge(request)) return json({ error: "payload too large" }, 413);
-  const text = await request.text();
-  if (text.length > MAX_PAYLOAD_BYTES) return json({ error: "payload too large" }, 413);
+  const body = await readLimitedText(request);
+  if (!body.ok) return json({ error: "payload too large" }, 413);
   let seed: unknown = undefined;
-  if (text.trim()) {
+  if (body.text.trim()) {
     try {
-      seed = JSON.parse(text);
+      seed = JSON.parse(body.text);
     } catch {
       return json({ error: "invalid json" }, 400);
     }
   }
-  const row = await createWorkspace(seed && typeof seed === "object" ? (seed as { workspace?: unknown }).workspace ?? seed : undefined);
-  return json({
-    id: row.id,
-    syncToken: row.sync_token,
-    workspace: row.payload,
-    sync: statusFrom(row),
-  });
+  try {
+    const created = await createWorkspace(
+      seed && typeof seed === "object" ? (seed as { workspace?: unknown }).workspace ?? seed : undefined,
+    );
+    return json({
+      id: created.row.id,
+      accessKey: created.accessKey,
+      syncToken: created.row.sync_token,
+      workspace: created.row.payload,
+      sync: statusFrom(created.row),
+    });
+  } catch (error) {
+    if (error instanceof WorkspaceLimitError) return tooMany(3600);
+    throw error;
+  }
 }
 
 export async function GET(request: Request) {
-  const id = workspaceId(request);
-  if (!id) return json({ error: "missing workspace" }, 401);
-  if (!rateLimit(`read:${clientKey(request)}:${id}`, 60, 60 * 1000)) return tooMany(60);
-  const row = await getWorkspace(id);
-  if (!row) return json({ error: "not found" }, 404);
+  const creds = credentials(request);
+  if (!creds) return json({ error: "missing workspace" }, 401);
+  if (!rateLimit(`read:${clientKey(request)}:${creds.id}`, 60, 60 * 1000)) return tooMany(60);
+  const row = await getAuthorizedWorkspace(creds.id, creds.key);
+  if (!row) return json({ error: "unauthorized" }, 401);
   return json({
     id: row.id,
     syncToken: row.sync_token,
@@ -55,25 +64,24 @@ export async function GET(request: Request) {
 }
 
 export async function PUT(request: Request) {
-  const id = workspaceId(request);
-  if (!id) return json({ error: "missing workspace" }, 401);
-  if (!rateLimit(`write:${clientKey(request)}:${id}`, 120, 60 * 1000)) return tooMany(60);
-  const row = await getWorkspace(id);
-  if (!row) return json({ error: "not found" }, 404);
-  if (payloadTooLarge(request)) return json({ error: "payload too large" }, 413);
-  const text = await request.text();
-  if (text.length > MAX_PAYLOAD_BYTES) return json({ error: "payload too large" }, 413);
-  let body: unknown;
+  const creds = credentials(request);
+  if (!creds) return json({ error: "missing workspace" }, 401);
+  if (!rateLimit(`write:${clientKey(request)}:${creds.id}`, 120, 60 * 1000)) return tooMany(60);
+  const row = await getAuthorizedWorkspace(creds.id, creds.key);
+  if (!row) return json({ error: "unauthorized" }, 401);
+  const body = await readLimitedText(request);
+  if (!body.ok) return json({ error: "payload too large" }, 413);
+  let parsed: unknown;
   try {
-    body = JSON.parse(text);
+    parsed = JSON.parse(body.text);
   } catch {
     return json({ error: "invalid json" }, 400);
   }
   const workspace = coerceWorkspace(
-    body && typeof body === "object" && "workspace" in (body as object)
-      ? (body as { workspace: unknown }).workspace
-      : body,
+    parsed && typeof parsed === "object" && "workspace" in (parsed as object)
+      ? (parsed as { workspace: unknown }).workspace
+      : parsed,
   );
-  await saveWorkspace(id, workspace);
+  await saveWorkspace(creds.id, workspace);
   return json({ ok: true, updatedAt: new Date().toISOString() });
 }
