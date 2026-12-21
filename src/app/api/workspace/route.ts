@@ -1,10 +1,9 @@
 import { createWorkspace, getWorkspace, saveWorkspace, statusFrom } from "@/lib/store";
 import { isWorkspaceId } from "@/lib/ids";
 import { coerceWorkspace } from "@/lib/kirana";
+import { clientKey, MAX_PAYLOAD_BYTES, payloadTooLarge, rateLimit, tooMany } from "@/lib/limits";
 
 export const dynamic = "force-dynamic";
-
-const MAX_BYTES = 1_500_000;
 
 function json(data: unknown, status = 200) {
   return Response.json(data, {
@@ -19,8 +18,10 @@ function workspaceId(request: Request): string | null {
 }
 
 export async function POST(request: Request) {
+  if (!rateLimit(`create:${clientKey(request)}`, 8, 10 * 60 * 1000)) return tooMany(600);
+  if (payloadTooLarge(request)) return json({ error: "payload too large" }, 413);
   const text = await request.text();
-  if (text.length > MAX_BYTES) return json({ error: "payload too large" }, 413);
+  if (text.length > MAX_PAYLOAD_BYTES) return json({ error: "payload too large" }, 413);
   let seed: unknown = undefined;
   if (text.trim()) {
     try {
@@ -41,6 +42,7 @@ export async function POST(request: Request) {
 export async function GET(request: Request) {
   const id = workspaceId(request);
   if (!id) return json({ error: "missing workspace" }, 401);
+  if (!rateLimit(`read:${clientKey(request)}:${id}`, 60, 60 * 1000)) return tooMany(60);
   const row = await getWorkspace(id);
   if (!row) return json({ error: "not found" }, 404);
   return json({
@@ -55,10 +57,12 @@ export async function GET(request: Request) {
 export async function PUT(request: Request) {
   const id = workspaceId(request);
   if (!id) return json({ error: "missing workspace" }, 401);
+  if (!rateLimit(`write:${clientKey(request)}:${id}`, 120, 60 * 1000)) return tooMany(60);
   const row = await getWorkspace(id);
   if (!row) return json({ error: "not found" }, 404);
+  if (payloadTooLarge(request)) return json({ error: "payload too large" }, 413);
   const text = await request.text();
-  if (text.length > MAX_BYTES) return json({ error: "payload too large" }, 413);
+  if (text.length > MAX_PAYLOAD_BYTES) return json({ error: "payload too large" }, 413);
   let body: unknown;
   try {
     body = JSON.parse(text);

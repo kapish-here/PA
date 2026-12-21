@@ -140,6 +140,10 @@ export function TasksApp() {
       }
     }
     const created = await fetch("/api/workspace", { method: "POST" });
+    if (!created.ok) {
+      setToast("Could not open a workspace. Try again in a few minutes.");
+      return;
+    }
     const data = await created.json();
     applyServer(data);
   }
@@ -207,7 +211,7 @@ export function TasksApp() {
   if (!workspace) {
     return (
       <div className="app" data-theme="dark">
-        <p className="muted" style={{ padding: 32 }}>Opening your workspace…</p>
+        <p className="muted" style={{ padding: 32 }}>{toast || "Opening your workspace…"}</p>
       </div>
     );
   }
