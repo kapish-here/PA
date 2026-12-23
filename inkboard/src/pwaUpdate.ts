@@ -1,7 +1,7 @@
 import { registerSW } from "virtual:pwa-register";
 
 export const BUILD_ID = __INKBOARD_BUILD__;
-export const BUILD_LABEL = "v2";
+export const BUILD_LABEL = "v3";
 
 export type UpdateState = {
   available: boolean;
@@ -51,6 +51,19 @@ export function subscribeToUpdates(listener: Listener): () => void {
   };
 }
 
+function preferFreshServiceWorker() {
+  const container = navigator.serviceWorker;
+  const originalRegister = container.register.bind(container);
+  // registerSW() registers again without updateViaCache, and the browser then
+  // resets the registration to the default "imports" mode. Force every
+  // registration for this app to bypass the HTTP cache for sw.js.
+  container.register = ((scriptURL: string | URL, options?: RegistrationOptions) =>
+    originalRegister(scriptURL, {
+      ...options,
+      updateViaCache: "none",
+    })) as typeof container.register;
+}
+
 export function startPwaUpdates() {
   if (started || typeof window === "undefined") {
     return;
@@ -68,6 +81,8 @@ export function startPwaUpdates() {
     }
     hadController = true;
   });
+
+  preferFreshServiceWorker();
 
   updateSW = registerSW({
     immediate: true,

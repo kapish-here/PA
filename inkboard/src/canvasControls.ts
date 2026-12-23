@@ -49,7 +49,13 @@ const NON_TEXT_INPUTS = new Set([
 ]);
 
 export function isTypingTarget(target: EventTarget | null): boolean {
-  if (!(target instanceof HTMLElement)) {
+  if (target == null || target === document.body || target === document.documentElement) {
+    return false;
+  }
+  if (!(target instanceof HTMLElement) || !target.isConnected) {
+    return false;
+  }
+  if (target instanceof HTMLButtonElement) {
     return false;
   }
   if (target.closest(".excalidraw-wysiwyg") || target.isContentEditable) {
@@ -59,13 +65,30 @@ export function isTypingTarget(target: EventTarget | null): boolean {
     return true;
   }
   if (target instanceof HTMLInputElement) {
-    return !NON_TEXT_INPUTS.has((target.type || "text").toLowerCase());
+    const type = (target.type || "text").toLowerCase();
+    if (type === "radio" || type === "checkbox" || type === "range") {
+      return false;
+    }
+    return !NON_TEXT_INPUTS.has(type);
   }
   return false;
 }
 
 function isTypingEvent(event: KeyboardEvent): boolean {
   return isTypingTarget(event.target) || isTypingTarget(document.activeElement);
+}
+
+function readLiveApi(getApi: () => ExcalidrawImperativeAPI | null): ExcalidrawImperativeAPI | null {
+  const api = getApi();
+  if (!api) {
+    return null;
+  }
+  try {
+    api.getAppState();
+    return api;
+  } catch {
+    return null;
+  }
 }
 
 function releaseToolbarFocus() {
@@ -201,6 +224,12 @@ function zoomKind(event: KeyboardEvent): "in" | "out" | "reset" | null {
   return null;
 }
 
+let resetCanvasTransient = () => {};
+
+export function resetCanvasControlState() {
+  resetCanvasTransient();
+}
+
 export function installCanvasControls(
   getApi: () => ExcalidrawImperativeAPI | null,
   handlers: CanvasControlHandlers,
@@ -208,11 +237,16 @@ export function installCanvasControls(
   let gestureStartZoom = 1;
   let gesturePoint = { x: 0, y: 0 };
 
+  resetCanvasTransient = () => {
+    gestureStartZoom = 1;
+    gesturePoint = { x: 0, y: 0 };
+  };
+
   const onKeyDown = (event: KeyboardEvent) => {
     if (isTypingEvent(event) || event.isComposing) {
       return;
     }
-    const api = getApi();
+    const api = readLiveApi(getApi);
     const key = keyName(event);
     const command = event.metaKey || event.ctrlKey;
     const handled = () => {
@@ -281,7 +315,7 @@ export function installCanvasControls(
     if (!event.ctrlKey) {
       return;
     }
-    const api = getApi();
+    const api = readLiveApi(getApi);
     if (!api) {
       return;
     }
@@ -293,7 +327,7 @@ export function installCanvasControls(
   };
 
   const onGestureStart = (event: Event) => {
-    const api = getApi();
+    const api = readLiveApi(getApi);
     if (!api) {
       return;
     }
@@ -308,7 +342,7 @@ export function installCanvasControls(
   };
 
   const onGestureChange = (event: Event) => {
-    const api = getApi();
+    const api = readLiveApi(getApi);
     if (!api) {
       return;
     }
@@ -328,6 +362,7 @@ export function installCanvasControls(
   document.addEventListener("gestureend", onGestureEnd, { passive: false, capture: true });
 
   return () => {
+    resetCanvasTransient = () => {};
     window.removeEventListener("keydown", onKeyDown, true);
     window.removeEventListener("wheel", onWheel, true);
     document.removeEventListener("gesturestart", onGestureStart, true);

@@ -2,7 +2,14 @@ import { isTypingTarget } from "./canvasControls";
 
 export function focusExcalidraw() {
   const container = document.querySelector<HTMLElement>(".excalidraw");
-  if (!container) {
+  if (!container || !container.isConnected) {
+    const shell = document.querySelector<HTMLElement>(".ink-app");
+    if (shell) {
+      if (!shell.hasAttribute("tabindex")) {
+        shell.tabIndex = -1;
+      }
+      shell.focus({ preventScroll: true });
+    }
     return;
   }
   if (!container.hasAttribute("tabindex")) {
@@ -11,7 +18,18 @@ export function focusExcalidraw() {
   container.focus({ preventScroll: true });
 }
 
-export function installFocusKeeper(): () => void {
+function focusIsProtected(): boolean {
+  const active = document.activeElement;
+  if (!(active instanceof HTMLElement)) {
+    return false;
+  }
+  if (isTypingTarget(active)) {
+    return true;
+  }
+  return Boolean(active.closest(".ink-drawer, .ink-guide, .ink-modal, .dropdown-menu, [role='dialog'], .excalidraw-modal-container"));
+}
+
+export function installFocusKeeper(resetTransient: () => void): () => void {
   const maybeRefocus = (event: Event) => {
     const target = event.target;
     if (!(target instanceof HTMLElement)) {
@@ -34,32 +52,80 @@ export function installFocusKeeper(): () => void {
       return;
     }
     window.setTimeout(() => {
-      const active = document.activeElement;
-      if (active instanceof HTMLElement && isTypingTarget(active)) {
-        return;
-      }
-      if (active instanceof HTMLElement && active.closest(".ink-drawer, .ink-guide, .ink-modal, .dropdown-menu")) {
+      if (focusIsProtected()) {
         return;
       }
       focusExcalidraw();
     }, 0);
   };
 
-  const onWindowFocus = () => {
+  const releaseStaleFocus = () => {
     const active = document.activeElement;
-    if (active instanceof HTMLElement && (isTypingTarget(active) || active.closest(".ink-drawer, .ink-guide, .ink-modal"))) {
+    if (!(active instanceof HTMLElement)) {
+      return;
+    }
+    if (isTypingTarget(active) || focusIsProtected()) {
+      return;
+    }
+    if (
+      active === document.body ||
+      active === document.documentElement ||
+      active instanceof HTMLButtonElement ||
+      (active instanceof HTMLInputElement && !isTypingTarget(active))
+    ) {
+      active.blur();
+    }
+  };
+
+  const recoverKeyboard = () => {
+    resetTransient();
+    if (document.visibilityState === "hidden") {
+      return;
+    }
+    releaseStaleFocus();
+    if (focusIsProtected()) {
       return;
     }
     focusExcalidraw();
+    window.setTimeout(() => {
+      if (document.visibilityState === "hidden" || focusIsProtected()) {
+        return;
+      }
+      focusExcalidraw();
+    }, 0);
+  };
+
+  const onWindowBlur = () => {
+    resetTransient();
+  };
+
+  const onVisibility = () => {
+    if (document.visibilityState === "hidden") {
+      resetTransient();
+      return;
+    }
+    recoverKeyboard();
+  };
+
+  const onPageShow = (event: Event) => {
+    resetTransient();
+    recoverKeyboard();
+    if (event instanceof PageTransitionEvent && event.persisted) {
+      window.setTimeout(() => recoverKeyboard(), 0);
+    }
   };
 
   document.addEventListener("pointerup", maybeRefocus, true);
-  window.addEventListener("focus", onWindowFocus);
-  window.addEventListener("pageshow", onWindowFocus);
+  window.addEventListener("blur", onWindowBlur);
+  window.addEventListener("focus", recoverKeyboard);
+  window.addEventListener("pageshow", onPageShow);
+  document.addEventListener("visibilitychange", onVisibility);
 
   return () => {
     document.removeEventListener("pointerup", maybeRefocus, true);
-    window.removeEventListener("focus", onWindowFocus);
-    window.removeEventListener("pageshow", onWindowFocus);
+    window.removeEventListener("blur", onWindowBlur);
+    window.removeEventListener("focus", recoverKeyboard);
+    window.removeEventListener("pageshow", onPageShow);
+    document.removeEventListener("visibilitychange", onVisibility);
   };
 }

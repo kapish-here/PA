@@ -7,8 +7,26 @@ type SessionOptions = {
   onStroke: (points: Point[]) => void;
 };
 
+export type DrawToShapeSession = {
+  stop: () => void;
+  reset: () => void;
+};
+
 function canvasElement(): HTMLCanvasElement | null {
   return document.querySelector<HTMLCanvasElement>("canvas.excalidraw__canvas.interactive");
+}
+
+function readLiveApi(getApi: () => ExcalidrawImperativeAPI | null): ExcalidrawImperativeAPI | null {
+  const api = getApi();
+  if (!api) {
+    return null;
+  }
+  try {
+    api.getAppState();
+    return api;
+  } catch {
+    return null;
+  }
 }
 
 function scenePoint(api: ExcalidrawImperativeAPI, clientX: number, clientY: number): Point {
@@ -20,7 +38,7 @@ function scenePoint(api: ExcalidrawImperativeAPI, clientX: number, clientY: numb
   };
 }
 
-export function installDrawToShapeSession({ getApi, isActive, onStroke }: SessionOptions): () => void {
+export function installDrawToShapeSession({ getApi, isActive, onStroke }: SessionOptions): DrawToShapeSession {
   const overlay = document.createElement("canvas");
   overlay.className = "ink-shape-trail";
   overlay.dataset.testid = "draw-to-shape-trail";
@@ -79,6 +97,20 @@ export function installDrawToShapeSession({ getApi, isActive, onStroke }: Sessio
     return { x: event.clientX - rect.left, y: event.clientY - rect.top };
   };
 
+  const reset = () => {
+    if (drawing && points.length >= 2) {
+      penDown = false;
+      finish();
+      return;
+    }
+    drawing = false;
+    pointerId = null;
+    penDown = false;
+    points = [];
+    trail = [];
+    paint();
+  };
+
   const finish = () => {
     if (!drawing) {
       return;
@@ -96,14 +128,20 @@ export function installDrawToShapeSession({ getApi, isActive, onStroke }: Sessio
 
   const onPointerDown = (event: PointerEvent) => {
     resize();
-    if (!isActive() || drawing) {
+    if (!isActive()) {
       return;
+    }
+    if (drawing && pointerId !== null && event.pointerId !== pointerId) {
+      return;
+    }
+    if (drawing) {
+      reset();
     }
     if (event.pointerType === "touch" && penDown) {
       return;
     }
     const canvas = canvasElement();
-    if (!canvas) {
+    if (!canvas || !canvas.isConnected) {
       return;
     }
     const rect = canvas.getBoundingClientRect();
@@ -115,7 +153,7 @@ export function installDrawToShapeSession({ getApi, isActive, onStroke }: Sessio
     if (event.clientX < rect.left || event.clientX > rect.right || event.clientY < rect.top || event.clientY > rect.bottom) {
       return;
     }
-    const api = getApi();
+    const api = readLiveApi(getApi);
     if (!api) {
       return;
     }
@@ -135,7 +173,7 @@ export function installDrawToShapeSession({ getApi, isActive, onStroke }: Sessio
     if (!drawing || event.pointerId !== pointerId) {
       return;
     }
-    const api = getApi();
+    const api = readLiveApi(getApi);
     if (!api) {
       return;
     }
@@ -149,7 +187,10 @@ export function installDrawToShapeSession({ getApi, isActive, onStroke }: Sessio
     if (event.pointerType === "pen") {
       penDown = false;
     }
-    if (!drawing || (pointerId !== null && event.pointerId !== pointerId)) {
+    if (!drawing) {
+      return;
+    }
+    if (pointerId !== null && event.pointerId !== pointerId && event.type !== "pointercancel") {
       return;
     }
     event.preventDefault();
@@ -161,21 +202,24 @@ export function installDrawToShapeSession({ getApi, isActive, onStroke }: Sessio
   observer.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ["class"] });
 
   window.addEventListener("pointerdown", onPointerDown, true);
-  window.addEventListener("pointermove", onPointerMove, { passive: false });
-  window.addEventListener("pointerup", onPointerUp);
-  window.addEventListener("pointercancel", onPointerUp);
+  window.addEventListener("pointermove", onPointerMove, { passive: false, capture: true });
+  window.addEventListener("pointerup", onPointerUp, true);
+  window.addEventListener("pointercancel", onPointerUp, true);
   window.addEventListener("resize", sync);
   const timer = window.setInterval(sync, 400);
   sync();
 
-  return () => {
-    observer.disconnect();
-    window.clearInterval(timer);
-    window.removeEventListener("pointerdown", onPointerDown, true);
-    window.removeEventListener("pointermove", onPointerMove);
-    window.removeEventListener("pointerup", onPointerUp);
-    window.removeEventListener("pointercancel", onPointerUp);
-    window.removeEventListener("resize", sync);
-    overlay.remove();
+  return {
+    reset,
+    stop: () => {
+      observer.disconnect();
+      window.clearInterval(timer);
+      window.removeEventListener("pointerdown", onPointerDown, true);
+      window.removeEventListener("pointermove", onPointerMove, true);
+      window.removeEventListener("pointerup", onPointerUp, true);
+      window.removeEventListener("pointercancel", onPointerUp, true);
+      window.removeEventListener("resize", sync);
+      overlay.remove();
+    },
   };
 }

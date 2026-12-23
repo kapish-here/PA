@@ -10,7 +10,7 @@ npm run build
 npm run preview
 ```
 
-On iPad, open the app in Safari, then Share → Add to Home Screen. After the first load, the service worker keeps the app and fonts available offline. Online opens fetch the newest app shell first. The Boards drawer shows **Build v2** plus Check for updates. Draw to shape stays on after each shape, and hardware-keyboard shortcuts work even before the canvas is focused and after a toolbar tool is tapped.
+On iPad, open the app in Safari, then Share → Add to Home Screen. After the first load, the service worker keeps the app and fonts available offline. Online opens fetch the newest app shell first. The Boards drawer shows **Build v3** plus Check for updates. After a reload or returning from another app, shortcuts, Draw to shape, undo, redo, and zoom stay available without tapping the canvas first. Draw to shape stays on after each shape, and hardware-keyboard shortcuts work even before the canvas is focused and after a toolbar tool is tapped.
 
 ## Generate
 

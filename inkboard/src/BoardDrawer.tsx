@@ -197,7 +197,7 @@ export function BoardDrawer({
         </button>
         <div className="ink-update-panel">
           <p className="ink-build-stamp" data-testid="build-stamp">
-            Build v2
+            Build v3
             <span className="ink-build-stamp-detail">{buildId}</span>
           </p>
           <button type="button" data-testid="check-for-updates" onClick={onCheckForUpdates}>

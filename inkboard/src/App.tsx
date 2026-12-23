@@ -49,7 +49,7 @@ import {
   saveSnapshot,
   setMeta,
 } from "./db";
-import { installCanvasControls } from "./canvasControls";
+import { installCanvasControls, resetCanvasControlState } from "./canvasControls";
 import {
   BUILD_ID,
   applyAppUpdate,
@@ -149,10 +149,22 @@ export default function App() {
   const persistCurrent = useCallback(async () => {
     const api = apiRef.current;
     const boardId = currentBoardIdRef.current;
-    if (!api || !boardId) {
+    if (!api || !boardId || !document.querySelector("canvas.excalidraw__canvas.interactive")) {
       return;
     }
-    const existing = boardsRef.current.find((board) => board.id === boardId) ?? (await getBoard(boardId));
+    try {
+      api.getAppState();
+    } catch {
+      return;
+    }
+    const known = boardsRef.current.find((board) => board.id === boardId);
+    let scene: BoardRecord["scene"];
+    try {
+      scene = sceneFromApi(api, known?.name ?? "");
+    } catch {
+      return;
+    }
+    const existing = known ?? (await getBoard(boardId));
     if (!existing) {
       return;
     }
@@ -160,7 +172,7 @@ export default function App() {
       ...existing,
       name: existing.name,
       updatedAt: Date.now(),
-      scene: sceneFromApi(api, existing.name),
+      scene: { ...scene, appState: { ...scene.appState, name: existing.name } },
     };
     await putBoard(updated);
     await setMeta("lastSavedAt", updated.updatedAt);
@@ -187,7 +199,16 @@ export default function App() {
 
   useEffect(() => {
     const stopShell = installIpadShellGuards();
-    const stopFocus = installFocusKeeper();
+    const drawSession = installDrawToShapeSession({
+      getApi: () => apiRef.current,
+      isActive: () => drawToShapeRef.current,
+      onStroke: (points) => commitStrokeRef.current(points),
+    });
+    const resetTransient = () => {
+      drawSession.reset();
+      resetCanvasControlState();
+    };
+    const stopFocus = installFocusKeeper(resetTransient);
     const stopCanvas = installCanvasControls(() => apiRef.current, {
       toggleDrawToShape: () => toggleDrawToShapeRef.current(),
       onToolShortcut: () => {
@@ -197,16 +218,11 @@ export default function App() {
         }
       },
     });
-    const stopDraw = installDrawToShapeSession({
-      getApi: () => apiRef.current,
-      isActive: () => drawToShapeRef.current,
-      onStroke: (points) => commitStrokeRef.current(points),
-    });
     return () => {
       stopShell();
       stopFocus();
       stopCanvas();
-      stopDraw();
+      drawSession.stop();
     };
   }, []);
 
@@ -271,6 +287,16 @@ export default function App() {
       document.removeEventListener("visibilitychange", flush);
     };
   }, [persistCurrent]);
+
+  useEffect(() => {
+    if (!ready) {
+      return;
+    }
+    const frame = window.setTimeout(() => focusExcalidraw(), 0);
+    return () => {
+      window.clearTimeout(frame);
+    };
+  }, [ready, currentBoard?.id, sceneEpoch]);
 
   const initialData = useCallback(async (): Promise<ExcalidrawInitialDataState | null> => {
     if (!currentBoard) {
