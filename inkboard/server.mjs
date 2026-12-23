@@ -30,8 +30,26 @@ createServer(async (req, res) => {
   if (!insideRoot || !existsSync(file) || statSync(file).isDirectory()) {
     file = join(root, "index.html");
   }
-  res.writeHead(200, { "content-type": types[extname(file)] || "application/octet-stream" });
-  createReadStream(file).pipe(res);
+  if (!existsSync(file) || statSync(file).isDirectory()) {
+    res.writeHead(503, { "content-type": "text/plain", "cache-control": "no-cache" });
+    res.end("Build in progress");
+    return;
+  }
+  const name = file.slice(file.lastIndexOf(sep) + 1);
+  const hashed = file.includes(`${sep}assets${sep}`);
+  const fresh = !hashed || name === "sw.js" || name.startsWith("workbox-");
+  res.writeHead(200, {
+    "content-type": types[extname(file)] || "application/octet-stream",
+    "cache-control": fresh ? "no-cache, must-revalidate" : "public, max-age=31536000, immutable",
+  });
+  const stream = createReadStream(file);
+  stream.on("error", () => {
+    if (!res.headersSent) {
+      res.writeHead(503, { "content-type": "text/plain", "cache-control": "no-cache" });
+    }
+    res.end();
+  });
+  stream.pipe(res);
 }).listen(port, "127.0.0.1", () => {
   console.log(`Inkboard preview http://127.0.0.1:${port}/`);
 });

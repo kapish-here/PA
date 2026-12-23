@@ -21,6 +21,11 @@ type Props = {
   onImportBackup: (file: File, mode: RestoreMode) => void;
   onRestoreSnapshot: () => void;
   onOpenShortcuts: () => void;
+  buildId: string;
+  updateStatus: string;
+  updateAvailable: boolean;
+  onCheckForUpdates: () => void;
+  onReloadUpdate: () => void;
 };
 
 export function BoardDrawer({
@@ -42,6 +47,11 @@ export function BoardDrawer({
   onImportBackup,
   onRestoreSnapshot,
   onOpenShortcuts,
+  buildId,
+  updateStatus,
+  updateAvailable,
+  onCheckForUpdates,
+  onReloadUpdate,
 }: Props) {
   const boardInput = useRef<HTMLInputElement>(null);
   const backupInput = useRef<HTMLInputElement>(null);
@@ -185,6 +195,25 @@ export function BoardDrawer({
         <button type="button" onClick={onOpenShortcuts}>
           iPad shortcut guide
         </button>
+        <div className="ink-update-panel">
+          <p className="ink-build-stamp" data-testid="build-stamp">
+            Build v2
+            <span className="ink-build-stamp-detail">{buildId}</span>
+          </p>
+          <button type="button" data-testid="check-for-updates" onClick={onCheckForUpdates}>
+            Check for updates
+          </button>
+          {updateAvailable ? (
+            <button type="button" data-testid="drawer-reload-update" onClick={onReloadUpdate}>
+              Update available — Reload
+            </button>
+          ) : null}
+          {updateStatus ? (
+            <p className="ink-status" data-testid="update-status">
+              {updateStatus}
+            </p>
+          ) : null}
+        </div>
       </section>
 
       <input

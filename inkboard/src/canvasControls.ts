@@ -4,9 +4,21 @@ import type { ExcalidrawImperativeAPI } from "@excalidraw/excalidraw/types";
 const MIN_ZOOM = 0.1;
 const MAX_ZOOM = 30;
 const ZOOM_STEP = 0.1;
-const HISTORY_FLAG = "__inkboardHistory";
 
-type HistoryKeyboardEvent = KeyboardEvent & { [HISTORY_FLAG]?: boolean };
+type ToolType =
+  | "selection"
+  | "rectangle"
+  | "diamond"
+  | "ellipse"
+  | "arrow"
+  | "line"
+  | "freedraw"
+  | "text"
+  | "image"
+  | "eraser"
+  | "hand"
+  | "frame"
+  | "laser";
 
 type GestureLike = Event & {
   scale?: number;
@@ -14,19 +26,65 @@ type GestureLike = Event & {
   clientY?: number;
 };
 
+type CanvasControlHandlers = {
+  toggleDrawToShape: () => void;
+  onToolShortcut?: () => void;
+};
+
 function clampZoom(value: number): number {
   return Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, value));
 }
 
-function isTypingTarget(target: EventTarget | null): boolean {
+const NON_TEXT_INPUTS = new Set([
+  "button",
+  "checkbox",
+  "radio",
+  "submit",
+  "reset",
+  "file",
+  "hidden",
+  "range",
+  "color",
+  "image",
+]);
+
+export function isTypingTarget(target: EventTarget | null): boolean {
   if (!(target instanceof HTMLElement)) {
     return false;
   }
-  if (target.isContentEditable) {
+  if (target.closest(".excalidraw-wysiwyg") || target.isContentEditable) {
     return true;
   }
-  const tag = target.tagName;
-  return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || Boolean(target.closest(".excalidraw-wysiwyg"));
+  if (target instanceof HTMLTextAreaElement || target instanceof HTMLSelectElement) {
+    return true;
+  }
+  if (target instanceof HTMLInputElement) {
+    return !NON_TEXT_INPUTS.has((target.type || "text").toLowerCase());
+  }
+  return false;
+}
+
+function isTypingEvent(event: KeyboardEvent): boolean {
+  return isTypingTarget(event.target) || isTypingTarget(document.activeElement);
+}
+
+function releaseToolbarFocus() {
+  const active = document.activeElement;
+  if (!(active instanceof HTMLInputElement)) {
+    return;
+  }
+  if (active.type !== "radio" && active.type !== "checkbox") {
+    return;
+  }
+  active.blur();
+  const container = document.querySelector<HTMLElement>(".excalidraw");
+  if (!container) {
+    return;
+  }
+  if (!container.hasAttribute("tabindex")) {
+    container.tabIndex = 0;
+  }
+  container.focus({ preventScroll: true });
 }
 
 function zoomAt(api: ExcalidrawImperativeAPI, nextZoom: number, clientX: number, clientY: number) {
@@ -58,28 +116,79 @@ function viewportCenter(api: ExcalidrawImperativeAPI): { x: number; y: number } 
   };
 }
 
-function triggerHistory(kind: "undo" | "redo") {
-  const label = kind === "undo" ? "Undo" : "Redo";
-  const button = document.querySelector<HTMLButtonElement>(
-    `button[aria-label="${label}"], button[title^="${label}"]`,
-  );
-  if (button && !button.disabled) {
-    button.click();
-    return;
+function clickButton(selector: string): boolean {
+  const button = document.querySelector<HTMLButtonElement>(selector);
+  if (!button || button.disabled) {
+    return false;
   }
-  const event = new KeyboardEvent("keydown", {
-    key: "z",
-    code: "KeyZ",
-    metaKey: true,
-    shiftKey: kind === "redo",
-    bubbles: true,
-    cancelable: true,
-  }) as HistoryKeyboardEvent;
-  event[HISTORY_FLAG] = true;
-  window.dispatchEvent(event);
+  button.click();
+  return true;
 }
 
-function zoomKey(event: KeyboardEvent): "in" | "out" | "reset" | null {
+function clickLabeledButton(label: string): boolean {
+  const buttons = document.querySelectorAll<HTMLButtonElement>("button");
+  for (const button of buttons) {
+    const name = button.getAttribute("aria-label") || button.getAttribute("title") || "";
+    if (name === label || name.startsWith(`${label} `) || name.startsWith(`${label} —`) || name.startsWith(`${label} -`)) {
+      if (!button.disabled) {
+        button.click();
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+function triggerHistory(kind: "undo" | "redo") {
+  const testId = kind === "undo" ? "button-undo" : "button-redo";
+  const label = kind === "undo" ? "Undo" : "Redo";
+  if (clickButton(`[data-testid="${testId}"]`)) {
+    return;
+  }
+  clickLabeledButton(label);
+}
+
+function applyZoom(api: ExcalidrawImperativeAPI, kind: "in" | "out" | "reset") {
+  const label = kind === "in" ? "Zoom in" : kind === "out" ? "Zoom out" : "Reset zoom";
+  if (clickLabeledButton(label)) {
+    return;
+  }
+  const center = viewportCenter(api);
+  const current = api.getAppState().zoom.value;
+  const next = kind === "reset" ? 1 : current + (kind === "in" ? ZOOM_STEP : -ZOOM_STEP);
+  zoomAt(api, next, center.x, center.y);
+}
+
+function keyName(event: KeyboardEvent): string {
+  if (event.code.startsWith("Key") && event.code.length === 4) {
+    return event.code.slice(3).toLowerCase();
+  }
+  if (event.code.startsWith("Digit") && event.code.length === 6) {
+    return event.code.slice(5);
+  }
+  return event.key.length === 1 ? event.key.toLowerCase() : event.key;
+}
+
+function toolForEvent(event: KeyboardEvent): ToolType | null {
+  const key = keyName(event);
+  const code = event.code;
+  if (key === "v" || key === "1" || code === "Digit1") return "selection";
+  if (key === "r" || key === "2" || code === "Digit2") return "rectangle";
+  if (key === "d" || key === "3" || code === "Digit3") return "diamond";
+  if (key === "o" || key === "4" || code === "Digit4") return "ellipse";
+  if (key === "a" || key === "5" || code === "Digit5") return "arrow";
+  if (key === "l" || key === "6" || code === "Digit6") return "line";
+  if ((key === "p" || key === "7" || code === "Digit7") && !event.shiftKey) return "freedraw";
+  if (key === "t" || key === "8" || code === "Digit8") return "text";
+  if (key === "9" || code === "Digit9") return "image";
+  if (key === "e" || key === "0" || code === "Digit0") return "eraser";
+  if (key === "h") return "hand";
+  if (key === "f") return "frame";
+  if (key === "k") return "laser";
+  return null;
+}
+
+function zoomKind(event: KeyboardEvent): "in" | "out" | "reset" | null {
   if (event.code === "Equal" || event.code === "NumpadAdd" || event.key === "=" || event.key === "+") {
     return "in";
   }
@@ -92,43 +201,78 @@ function zoomKey(event: KeyboardEvent): "in" | "out" | "reset" | null {
   return null;
 }
 
-export function installCanvasControls(getApi: () => ExcalidrawImperativeAPI | null): () => void {
+export function installCanvasControls(
+  getApi: () => ExcalidrawImperativeAPI | null,
+  handlers: CanvasControlHandlers,
+): () => void {
   let gestureStartZoom = 1;
   let gesturePoint = { x: 0, y: 0 };
 
   const onKeyDown = (event: KeyboardEvent) => {
-    if ((event as HistoryKeyboardEvent)[HISTORY_FLAG]) {
-      return;
-    }
-    if (!(event.metaKey || event.ctrlKey) || event.altKey || isTypingTarget(event.target)) {
+    if (isTypingEvent(event) || event.isComposing) {
       return;
     }
     const api = getApi();
-    if (!api) {
+    const key = keyName(event);
+    const command = event.metaKey || event.ctrlKey;
+    const handled = () => {
+      event.preventDefault();
+      event.stopPropagation();
+      releaseToolbarFocus();
+    };
+
+    if (!command && !event.altKey && event.shiftKey && (key === "x" || event.code === "KeyX")) {
+      handled();
+      handlers.toggleDrawToShape();
       return;
     }
 
-    const zoom = zoomKey(event);
-    if (zoom && !event.shiftKey) {
-      event.preventDefault();
-      event.stopPropagation();
-      const center = viewportCenter(api);
-      const current = api.getAppState().zoom.value;
-      const next = zoom === "reset" ? 1 : current + (zoom === "in" ? ZOOM_STEP : -ZOOM_STEP);
-      zoomAt(api, next, center.x, center.y);
+    if (!command && !event.altKey && !event.shiftKey && (key === "q" || event.code === "KeyQ")) {
+      if (!api) {
+        return;
+      }
+      handled();
+      const tool = api.getAppState().activeTool;
+      api.setActiveTool({ type: tool.type, locked: !tool.locked } as Parameters<ExcalidrawImperativeAPI["setActiveTool"]>[0]);
       return;
     }
 
-    const key = event.key.toLowerCase();
-    if (key === "z" && !event.shiftKey) {
-      event.preventDefault();
-      event.stopPropagation();
+    if (!command && !event.altKey) {
+      const tool = toolForEvent(event);
+      if (tool && api) {
+        handled();
+        handlers.onToolShortcut?.();
+        if (tool === "image") {
+          api.setActiveTool({ type: "image", insertOnCanvasDirectly: true });
+        } else {
+          api.setActiveTool({ type: tool });
+        }
+        return;
+      }
+    }
+
+    if (!command || event.altKey) {
+      return;
+    }
+
+    const zoom = zoomKind(event);
+    if (zoom && api && !(event.shiftKey && zoom !== "in")) {
+      handled();
+      applyZoom(api, zoom);
+      return;
+    }
+
+    if ((key === "z" || event.code === "KeyZ") && !event.shiftKey) {
+      handled();
       triggerHistory("undo");
       return;
     }
-    if ((key === "r" && !event.shiftKey) || (key === "z" && event.shiftKey) || (key === "y" && !event.shiftKey)) {
-      event.preventDefault();
-      event.stopPropagation();
+    if (
+      ((key === "r" || event.code === "KeyR") && !event.shiftKey) ||
+      ((key === "z" || event.code === "KeyZ") && event.shiftKey) ||
+      ((key === "y" || event.code === "KeyY") && !event.shiftKey)
+    ) {
+      handled();
       triggerHistory("redo");
     }
   };
@@ -170,8 +314,7 @@ export function installCanvasControls(getApi: () => ExcalidrawImperativeAPI | nu
     }
     event.preventDefault();
     const gesture = event as GestureLike;
-    const scale = gesture.scale ?? 1;
-    zoomAt(api, gestureStartZoom * scale, gesture.clientX ?? gesturePoint.x, gesture.clientY ?? gesturePoint.y);
+    zoomAt(api, gestureStartZoom * (gesture.scale ?? 1), gesture.clientX ?? gesturePoint.x, gesture.clientY ?? gesturePoint.y);
   };
 
   const onGestureEnd = (event: Event) => {
@@ -180,15 +323,15 @@ export function installCanvasControls(getApi: () => ExcalidrawImperativeAPI | nu
 
   window.addEventListener("keydown", onKeyDown, true);
   window.addEventListener("wheel", onWheel, { passive: false, capture: true });
-  document.addEventListener("gesturestart", onGestureStart, { passive: false });
-  document.addEventListener("gesturechange", onGestureChange, { passive: false });
-  document.addEventListener("gestureend", onGestureEnd, { passive: false });
+  document.addEventListener("gesturestart", onGestureStart, { passive: false, capture: true });
+  document.addEventListener("gesturechange", onGestureChange, { passive: false, capture: true });
+  document.addEventListener("gestureend", onGestureEnd, { passive: false, capture: true });
 
   return () => {
     window.removeEventListener("keydown", onKeyDown, true);
     window.removeEventListener("wheel", onWheel, true);
-    document.removeEventListener("gesturestart", onGestureStart);
-    document.removeEventListener("gesturechange", onGestureChange);
-    document.removeEventListener("gestureend", onGestureEnd);
+    document.removeEventListener("gesturestart", onGestureStart, true);
+    document.removeEventListener("gesturechange", onGestureChange, true);
+    document.removeEventListener("gestureend", onGestureEnd, true);
   };
 }

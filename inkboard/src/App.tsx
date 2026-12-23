@@ -9,6 +9,7 @@ import {
   exportToBlob,
   loadFromBlob,
   restore,
+  restoreElements,
   serializeAsJSON,
 } from "@excalidraw/excalidraw";
 import { parseMermaidToExcalidraw } from "@excalidraw/mermaid-to-excalidraw";
@@ -25,7 +26,8 @@ import { BoardDrawer } from "./BoardDrawer";
 import { GenerateDialogs } from "./GenerateDialogs";
 import { ShortcutGuide } from "./ShortcutGuide";
 import { generateWithAi, stripCodeFence } from "./ai";
-import { absolutePoints, recognizeStroke } from "./drawToShape";
+import { recognizeStroke, type Point } from "./drawToShape";
+import { installDrawToShapeSession } from "./drawToShapeSession";
 import {
   exportFullBackup,
   isBackupBundle,
@@ -48,11 +50,18 @@ import {
   setMeta,
 } from "./db";
 import { installCanvasControls } from "./canvasControls";
+import {
+  BUILD_ID,
+  applyAppUpdate,
+  checkForUpdates,
+  subscribeToUpdates,
+  type UpdateState,
+} from "./pwaUpdate";
 import { installIpadShellGuards } from "./ipadShell";
 import { installOverflowMenu } from "./overflowMenu";
-import { focusExcalidraw, installFocusKeeper, installShortcutBridge } from "./shortcuts";
+import { focusExcalidraw, installFocusKeeper } from "./shortcuts";
 import type { BoardRecord, RestoreMode } from "./types";
-import type { ExcalidrawElement, ExcalidrawFreeDrawElement } from "@excalidraw/excalidraw/element/types";
+import type { ExcalidrawElement } from "@excalidraw/excalidraw/element/types";
 
 type GenerateKind = "settings" | "mermaid" | "diagram" | "code" | "wireframe";
 
@@ -94,9 +103,14 @@ export default function App() {
   const [pasteStatus, setPasteStatus] = useState<string | null>(null);
   const [sceneTypes, setSceneTypes] = useState("");
   const [zoomValue, setZoomValue] = useState(1);
+  const [updateState, setUpdateState] = useState<UpdateState>({
+    available: false,
+    checking: false,
+    status: "",
+  });
   const drawToShapeRef = useRef(false);
-  const processedStrokes = useRef(new Set<string>());
-  const lastLineId = useRef<string | null>(null);
+  const toggleDrawToShapeRef = useRef<() => void>(() => {});
+  const commitStrokeRef = useRef<(points: Point[]) => void>(() => {});
   const apiRef = useRef<ExcalidrawImperativeAPI | null>(null);
   const saveTimer = useRef<number | null>(null);
   const snapshotTimer = useRef<number | null>(null);
@@ -114,6 +128,12 @@ export default function App() {
   useEffect(() => {
     drawToShapeRef.current = drawToShape;
   }, [drawToShape]);
+
+  useEffect(() => subscribeToUpdates(setUpdateState), []);
+
+  const reloadForUpdate = () => {
+    void applyAppUpdate(() => persistCurrent());
+  };
 
   const currentBoard = useMemo(
     () => boards.find((board) => board.id === currentBoardId) ?? null,
@@ -167,14 +187,26 @@ export default function App() {
 
   useEffect(() => {
     const stopShell = installIpadShellGuards();
-    const stopShortcuts = installShortcutBridge();
     const stopFocus = installFocusKeeper();
-    const stopCanvas = installCanvasControls(() => apiRef.current);
+    const stopCanvas = installCanvasControls(() => apiRef.current, {
+      toggleDrawToShape: () => toggleDrawToShapeRef.current(),
+      onToolShortcut: () => {
+        if (drawToShapeRef.current) {
+          drawToShapeRef.current = false;
+          setDrawToShape(false);
+        }
+      },
+    });
+    const stopDraw = installDrawToShapeSession({
+      getApi: () => apiRef.current,
+      isActive: () => drawToShapeRef.current,
+      onStroke: (points) => commitStrokeRef.current(points),
+    });
     return () => {
       stopShell();
-      stopShortcuts();
       stopFocus();
       stopCanvas();
+      stopDraw();
     };
   }, []);
 
@@ -432,7 +464,7 @@ export default function App() {
       const next = !current;
       drawToShapeRef.current = next;
       if (next) {
-        apiRef.current?.setActiveTool({ type: "freedraw" });
+        apiRef.current?.setActiveTool({ type: "freedraw", locked: true });
       }
       return next;
     });
@@ -502,91 +534,25 @@ export default function App() {
     }
   };
 
-  const snapLatestStroke = () => {
+  const commitDrawnStroke = (points: Point[]) => {
     const api = apiRef.current;
-    if (!api || !drawToShapeRef.current) {
+    if (!api || !drawToShapeRef.current || points.length < 2) {
       return;
     }
-    const elements = api.getSceneElementsIncludingDeleted();
-    const stroke = [...api.getSceneElements()]
-      .reverse()
-      .find((element) => element.type === "freedraw" && !processedStrokes.current.has(element.id)) as
-      | ExcalidrawFreeDrawElement
-      | undefined;
-    if (!stroke) {
-      return;
-    }
-    processedStrokes.current.add(stroke.id);
-    const points = absolutePoints(stroke, stroke.points);
-    const recognized = recognizeStroke(points);
-
-    const recentLine = lastLineId.current
-      ? api.getSceneElements().find((element) => element.id === lastLineId.current)
-      : null;
-    const closedStroke =
-      points.length > 2 &&
-      Math.hypot(points[0].x - points[points.length - 1].x, points[0].y - points[points.length - 1].y) < 28;
-    if (recentLine && recentLine.type === "line" && points.length >= 4 && !closedStroke) {
-      const linePoints = "points" in recentLine ? recentLine.points : null;
-      if (linePoints && linePoints.length >= 2) {
-        const end = {
-          x: recentLine.x + linePoints[linePoints.length - 1][0],
-          y: recentLine.y + linePoints[linePoints.length - 1][1],
-        };
-        const start = { x: recentLine.x + linePoints[0][0], y: recentLine.y + linePoints[0][1] };
-        const nearEnd = points.some((point) => Math.hypot(point.x - end.x, point.y - end.y) < 36);
-        const nearStart = points.some((point) => Math.hypot(point.x - start.x, point.y - start.y) < 36);
-        if (nearEnd || nearStart) {
-          const arrow = convertToExcalidrawElements([
-            {
-              type: "arrow",
-              x: nearEnd ? start.x : end.x,
-              y: nearEnd ? start.y : end.y,
-              points: nearEnd
-                ? [
-                    [0, 0],
-                    [end.x - start.x, end.y - start.y],
-                  ]
-                : [
-                    [0, 0],
-                    [start.x - end.x, start.y - end.y],
-                  ],
-              endArrowhead: "arrow",
-              strokeColor: recentLine.strokeColor,
-              strokeWidth: recentLine.strokeWidth,
-              roughness: recentLine.roughness,
-            },
-          ]);
-          api.updateScene({
-            elements: [
-              ...elements.map((element) =>
-                element.id === stroke.id || element.id === recentLine.id
-                  ? { ...element, isDeleted: true }
-                  : element,
-              ),
-              ...arrow,
-            ],
-            captureUpdate: CaptureUpdateAction.IMMEDIATELY,
-          });
-          lastLineId.current = null;
-          return;
-        }
-      }
-    }
-
-    if (!recognized) {
-      return;
-    }
-
+    const state = api.getAppState();
     const style = {
-      strokeColor: stroke.strokeColor,
-      strokeWidth: stroke.strokeWidth,
-      strokeStyle: stroke.strokeStyle,
-      roughness: stroke.roughness,
-      opacity: stroke.opacity,
+      strokeColor: state.currentItemStrokeColor,
+      backgroundColor: state.currentItemBackgroundColor,
+      fillStyle: state.currentItemFillStyle,
+      strokeWidth: state.currentItemStrokeWidth,
+      strokeStyle: state.currentItemStrokeStyle,
+      roughness: state.currentItemRoughness,
+      opacity: state.currentItemOpacity,
     };
+    const recognized = recognizeStroke(points);
+    const origin = points[0];
     let created;
-    if (recognized.kind === "line" || recognized.kind === "arrow") {
+    if (recognized?.kind === "line" || recognized?.kind === "arrow") {
       created = convertToExcalidrawElements([
         {
           type: recognized.kind,
@@ -597,7 +563,10 @@ export default function App() {
           ...style,
         },
       ]);
-    } else if ("width" in recognized) {
+    } else if (
+      recognized &&
+      (recognized.kind === "rectangle" || recognized.kind === "ellipse" || recognized.kind === "diamond")
+    ) {
       created = convertToExcalidrawElements([
         {
           type: recognized.kind,
@@ -609,17 +578,31 @@ export default function App() {
         },
       ]);
     } else {
-      return;
+      created = restoreElements(
+        [
+          {
+            type: "freedraw",
+            x: origin.x,
+            y: origin.y,
+            width: 0,
+            height: 0,
+            points: points.map((point) => [point.x - origin.x, point.y - origin.y]),
+            pressures: [],
+            simulatePressure: true,
+            lastCommittedPoint: null,
+            ...style,
+          } as unknown as ExcalidrawElement,
+        ],
+        null,
+      );
     }
     api.updateScene({
-      elements: [
-        ...elements.map((element) => (element.id === stroke.id ? { ...element, isDeleted: true } : element)),
-        ...created,
-      ],
+      elements: [...api.getSceneElementsIncludingDeleted(), ...created],
       captureUpdate: CaptureUpdateAction.IMMEDIATELY,
     });
-    lastLineId.current = recognized.kind === "line" ? created[0]?.id ?? null : null;
+    api.setActiveTool({ type: "freedraw", locked: true });
   };
+
 
   const insertMermaid = async (definition: string) => {
     const api = apiRef.current;
@@ -801,22 +784,6 @@ export default function App() {
   };
 
   useEffect(() => {
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key.toLowerCase() !== "x" || !event.shiftKey || event.metaKey || event.ctrlKey || event.altKey) {
-        return;
-      }
-      const target = event.target;
-      if (target instanceof HTMLElement && (target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.isContentEditable || target.closest(".ink-modal"))) {
-        return;
-      }
-      event.preventDefault();
-      toggleDrawToShape();
-    };
-    window.addEventListener("keydown", onKeyDown, true);
-    return () => window.removeEventListener("keydown", onKeyDown, true);
-  }, []);
-
-  useEffect(() => {
     return installOverflowMenu(() => ({
       drawToShape: drawToShapeRef.current,
       onDrawToShape: toggleDrawToShape,
@@ -825,6 +792,11 @@ export default function App() {
       onAiSettings: () => openGenerate("settings"),
     }));
   }, []);
+
+  useEffect(() => {
+    toggleDrawToShapeRef.current = toggleDrawToShape;
+    commitStrokeRef.current = commitDrawnStroke;
+  });
 
   if (!ready || !currentBoard) {
     return <div className="ink-loading">Opening boards…</div>;
@@ -837,6 +809,7 @@ export default function App() {
         initialData={initialData}
         excalidrawAPI={(api) => {
           apiRef.current = api;
+          window.setTimeout(() => focusExcalidraw(), 0);
         }}
         onChange={(
           elements: readonly OrderedExcalidrawElement[],
@@ -846,10 +819,6 @@ export default function App() {
           setSceneTypes(elements.filter((element) => !element.isDeleted).map((element) => element.type).join(","));
           setZoomValue(_appState.zoom.value);
           scheduleSave();
-        }}
-        onPointerUp={() => {
-          window.setTimeout(() => snapLatestStroke(), 0);
-          window.setTimeout(() => snapLatestStroke(), 40);
         }}
         onLibraryChange={(items) => {
           setLibraryItems(items);
@@ -958,12 +927,27 @@ export default function App() {
         />
       </Excalidraw>
 
+      {drawToShape ? (
+        <div className="ink-shape-mode" data-testid="draw-to-shape-indicator">
+          Draw to shape is on
+        </div>
+      ) : null}
+
       <div className="ink-scene-types" data-testid="scene-types">
         {sceneTypes}
       </div>
       <div className="ink-scene-types" data-testid="canvas-zoom">
         {zoomValue}
       </div>
+
+      {updateState.available ? (
+        <div className="ink-update-banner" data-testid="update-banner" role="status">
+          <span>Update available — Reload</span>
+          <button type="button" data-testid="reload-update" onClick={reloadForUpdate}>
+            Reload
+          </button>
+        </div>
+      ) : null}
 
       {drawerOpen ? (
         <div
@@ -1024,6 +1008,13 @@ export default function App() {
             setDrawerOpen(false);
             setGuideOpen(true);
           }}
+          buildId={BUILD_ID}
+          updateStatus={updateState.status}
+          updateAvailable={updateState.available}
+          onCheckForUpdates={() => {
+            void checkForUpdates();
+          }}
+          onReloadUpdate={reloadForUpdate}
         />
         </div>
         </div>

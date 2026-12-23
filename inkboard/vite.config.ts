@@ -8,6 +8,7 @@ import { VitePWA } from "vite-plugin-pwa";
 import { handleAiRequest } from "./server/ai.mjs";
 
 const root = dirname(fileURLToPath(import.meta.url));
+const buildId = new Date().toISOString();
 
 function aiApiPlugin(): Plugin {
   const attach = (server: { middlewares: { use: (path: string, handler: (req: unknown, res: unknown) => void) => void } }) => {
@@ -41,13 +42,25 @@ function copyExcalidrawFonts(): Plugin {
 }
 
 export default defineConfig({
+  define: {
+    __INKBOARD_BUILD__: JSON.stringify(buildId),
+  },
   plugins: [
     react(),
     aiApiPlugin(),
     copyExcalidrawFonts(),
+    {
+      name: "inkboard-build-meta",
+      transformIndexHtml(html) {
+        return html.replace("</head>", `    <meta name="inkboard-build" content="${buildId}" />\n  </head>`);
+      },
+    },
     VitePWA({
-      registerType: "autoUpdate",
-      injectRegister: "auto",
+      strategies: "injectManifest",
+      srcDir: "src",
+      filename: "sw.js",
+      registerType: "prompt",
+      injectRegister: false,
       includeAssets: [
         "apple-touch-icon.png",
         "favicon-16.png",
@@ -88,24 +101,9 @@ export default defineConfig({
           },
         ],
       },
-      workbox: {
-        navigateFallback: "/index.html",
-        navigateFallbackDenylist: [/^\/api\//],
+      injectManifest: {
         globPatterns: ["**/*.{js,css,html,ico,png,svg,woff2,webmanifest,json}"],
         maximumFileSizeToCacheInBytes: 8 * 1024 * 1024,
-        runtimeCaching: [
-          {
-            urlPattern: ({ url }) => url.pathname.startsWith("/fonts/"),
-            handler: "CacheFirst",
-            options: {
-              cacheName: "excalidraw-fonts",
-              expiration: {
-                maxEntries: 400,
-                maxAgeSeconds: 60 * 60 * 24 * 365,
-              },
-            },
-          },
-        ],
       },
     }),
   ],

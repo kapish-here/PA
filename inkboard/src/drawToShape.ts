@@ -15,8 +15,8 @@ export type RecognizedShape =
       points: [number, number][];
     };
 
-const MIN_POINTS = 8;
-const MIN_LENGTH = 36;
+const MIN_POINTS = 4;
+const MIN_LENGTH = 28;
 
 function distance(a: Point, b: Point): number {
   return Math.hypot(a.x - b.x, a.y - b.y);
@@ -58,7 +58,7 @@ function perpendicularDistance(point: Point, start: Point, end: Point): number {
   return Math.abs(dy * point.x - dx * point.y + end.x * start.y - end.y * start.x) / length;
 }
 
-function simplify(points: Point[], epsilon: number): Point[] {
+export function simplifyStroke(points: Point[], epsilon: number): Point[] {
   if (points.length < 3) {
     return points;
   }
@@ -75,8 +75,8 @@ function simplify(points: Point[], epsilon: number): Point[] {
   if (maxDistance <= epsilon) {
     return [points[0], points[last]];
   }
-  const left = simplify(points.slice(0, index + 1), epsilon);
-  const right = simplify(points.slice(index), epsilon);
+  const left = simplifyStroke(points.slice(0, index + 1), epsilon);
+  const right = simplifyStroke(points.slice(index), epsilon);
   return left.slice(0, -1).concat(right);
 }
 
@@ -89,50 +89,59 @@ function ellipseError(points: Point[], box: ReturnType<typeof bounds>): number {
   const cy = box.minY + box.height / 2;
   const rx = box.width / 2;
   const ry = box.height / 2;
-  const errors = points.map((point) => {
-    const nx = (point.x - cx) / rx;
-    const ny = (point.y - cy) / ry;
-    return Math.abs(Math.hypot(nx, ny) - 1);
-  });
-  return mean(errors);
+  return mean(
+    points.map((point) => {
+      const nx = (point.x - cx) / rx;
+      const ny = (point.y - cy) / ry;
+      return Math.abs(Math.hypot(nx, ny) - 1);
+    }),
+  );
 }
 
-function diamondError(points: Point[], box: ReturnType<typeof bounds>): number {
-  const cx = box.minX + box.width / 2;
-  const cy = box.minY + box.height / 2;
-  const rx = box.width / 2;
-  const ry = box.height / 2;
-  const errors = points.map((point) => {
-    const nx = Math.abs(point.x - cx) / rx;
-    const ny = Math.abs(point.y - cy) / ry;
-    return Math.abs(nx + ny - 1);
-  });
-  return mean(errors);
-}
-
-function rectangleError(points: Point[], box: ReturnType<typeof bounds>): number {
-  const band = Math.max(10, Math.min(box.width, box.height) * 0.16);
-  const errors = points.map((point) => {
-    const toLeft = Math.abs(point.x - box.minX);
-    const toRight = Math.abs(point.x - box.maxX);
-    const toTop = Math.abs(point.y - box.minY);
-    const toBottom = Math.abs(point.y - box.maxY);
-    const edge = Math.min(toLeft, toRight, toTop, toBottom);
-    return edge / band;
-  });
-  return mean(errors);
-}
-
-function coverage(points: Point[], box: ReturnType<typeof bounds>): number {
+function cornerCoverage(points: Point[], box: ReturnType<typeof bounds>): number {
   const corners = [
     { x: box.minX, y: box.minY },
     { x: box.maxX, y: box.minY },
     { x: box.maxX, y: box.maxY },
     { x: box.minX, y: box.maxY },
   ];
-  const reach = Math.max(box.width, box.height) * 0.28;
-  const hit = corners.filter((corner) => points.some((point) => distance(point, corner) <= reach)).length;
-  return hit / corners.length;
+  const reach = Math.max(18, Math.max(box.width, box.height) * 0.22);
+  return corners.filter((corner) => points.some((point) => distance(point, corner) <= reach)).length / corners.length;
+}
+
+function midpointCoverage(points: Point[], box: ReturnType<typeof bounds>): number {
+  const mids = [
+    { x: box.minX + box.width / 2, y: box.minY },
+    { x: box.maxX, y: box.minY + box.height / 2 },
+    { x: box.minX + box.width / 2, y: box.maxY },
+    { x: box.minX, y: box.minY + box.height / 2 },
+  ];
+  const reach = Math.max(18, Math.max(box.width, box.height) * 0.22);
+  return mids.filter((mid) => points.some((point) => distance(point, mid) <= reach)).length / mids.length;
+}
+
+function sharpCorners(points: Point[]): number {
+  if (points.length < 5) {
+    return 0;
+  }
+  const window = Math.max(2, Math.floor(points.length / 18));
+  let corners = 0;
+  let last = -window * 2;
+  for (let i = window; i < points.length - window; i += 1) {
+    const a = points[i - window];
+    const b = points[i];
+    const c = points[i + window];
+    const v1x = b.x - a.x;
+    const v1y = b.y - a.y;
+    const v2x = c.x - b.x;
+    const v2y = c.y - b.y;
+    const turn = Math.abs(Math.atan2(v1x * v2y - v1y * v2x, v1x * v2x + v1y * v2y));
+    if (turn > 0.7 && i - last > window) {
+      corners += 1;
+      last = i;
+    }
+  }
+  return corners;
 }
 
 function lineDeviation(points: Point[]): number {
@@ -147,24 +156,27 @@ function lineDeviation(points: Point[]): number {
 }
 
 function looksLikeArrow(points: Point[]): boolean {
-  if (points.length < 12) {
+  if (points.length < 8) {
     return false;
   }
-  const cut = Math.max(4, Math.floor(points.length * 0.72));
-  const shaft = points.slice(0, cut);
-  const head = points.slice(cut - 1);
-  if (lineDeviation(shaft) > 0.18) {
+  const start = points[0];
+  let tip = start;
+  let tipDistance = 0;
+  for (const point of points) {
+    const next = distance(start, point);
+    if (next > tipDistance) {
+      tip = point;
+      tipDistance = next;
+    }
+  }
+  if (tipDistance < MIN_LENGTH) {
     return false;
   }
-  const tip = shaft[shaft.length - 1];
-  const end = points[points.length - 1];
-  const shaftLength = distance(shaft[0], tip) || 1;
-  const headSpan = Math.max(...head.map((point) => distance(point, tip)));
-  if (headSpan < shaftLength * 0.08 || headSpan > shaftLength * 0.55) {
-    return false;
-  }
-  // The tip of an arrow stroke turns back instead of continuing straight.
-  return distance(tip, end) < headSpan * 1.15 && lineDeviation(points) > 0.08;
+  const tipIndex = points.findIndex((point) => point === tip);
+  const tail = points.slice(Math.max(tipIndex, 1));
+  const returns = tail.some((point) => distance(point, tip) > tipDistance * 0.08 && distance(point, start) < tipDistance * 0.92);
+  const shaft = points.slice(0, Math.max(2, tipIndex));
+  return returns && lineDeviation(shaft) < 0.22 && distance(points[points.length - 1], tip) < tipDistance * 0.45;
 }
 
 export function recognizeStroke(points: Point[]): RecognizedShape | null {
@@ -178,38 +190,44 @@ export function recognizeStroke(points: Point[]): RecognizedShape | null {
 
   const box = bounds(points);
   const diagonal = Math.hypot(box.width, box.height);
-  const closed = distance(points[0], points[points.length - 1]) <= Math.max(22, diagonal * 0.28);
-  const simplified = simplify(points, Math.max(4, diagonal * 0.045));
+  if (diagonal < 24) {
+    return null;
+  }
+  const closed = distance(points[0], points[points.length - 1]) <= Math.max(28, diagonal * 0.32) || distance(points[0], points[points.length - 1]) / length < 0.2;
+  const simplified = simplifyStroke(points, Math.max(5, diagonal * 0.045));
+  const vertices = closed && simplified.length > 2 && distance(simplified[0], simplified[simplified.length - 1]) < diagonal * 0.2
+    ? simplified.slice(0, -1)
+    : simplified;
 
   if (closed && box.width > 16 && box.height > 16) {
-    const rect = rectangleError(points, box);
+    const corners = sharpCorners(points);
+    const cornerHits = cornerCoverage(points, box);
+    const midHits = midpointCoverage(points, box);
     const ellipse = ellipseError(points, box);
-    const diamond = diamondError(points, box);
-    const scores = [
-      { kind: "rectangle" as const, error: rect },
-      { kind: "ellipse" as const, error: ellipse },
-      { kind: "diamond" as const, error: diamond },
-    ].sort((a, b) => a.error - b.error);
-    const best = scores[0];
-    const next = scores[1];
-    const cornerCoverage = coverage(points, box);
-    const separated = next.error - best.error > 0.03;
-    const rectangleByCorners = best.kind === "rectangle" && cornerCoverage >= 0.75 && best.error < 0.18;
-    const clear =
-      best.error < 0.22 &&
-      (separated || rectangleByCorners) &&
-      (best.kind !== "rectangle" || cornerCoverage >= 0.75) &&
-      simplified.length <= 18;
-    if (!clear) {
-      return null;
+    const rectangular =
+      cornerHits >= 0.75 &&
+      corners >= 3 &&
+      corners <= 7 &&
+      (vertices.length <= 8 || cornerHits === 1);
+    const diamond =
+      midHits >= 0.75 &&
+      cornerHits <= 0.5 &&
+      corners >= 3 &&
+      corners <= 7;
+
+    if (rectangular && !diamond) {
+      return { kind: "rectangle", x: box.minX, y: box.minY, width: box.width, height: box.height };
     }
-    return {
-      kind: best.kind,
-      x: box.minX,
-      y: box.minY,
-      width: box.width,
-      height: box.height,
-    };
+    if (diamond) {
+      return { kind: "diamond", x: box.minX, y: box.minY, width: box.width, height: box.height };
+    }
+    if (ellipse < 0.22 && corners <= 2) {
+      return { kind: "ellipse", x: box.minX, y: box.minY, width: box.width, height: box.height };
+    }
+    if (cornerHits >= 0.75 && ellipse > 0.12) {
+      return { kind: "rectangle", x: box.minX, y: box.minY, width: box.width, height: box.height };
+    }
+    return null;
   }
 
   if (looksLikeArrow(points)) {
@@ -227,7 +245,7 @@ export function recognizeStroke(points: Point[]): RecognizedShape | null {
   }
 
   const chord = distance(points[0], points[points.length - 1]);
-  if (chord > MIN_LENGTH && lineDeviation(points) < 0.12 && length / chord < 1.25) {
+  if (chord > MIN_LENGTH && lineDeviation(points) < 0.16 && length / chord < 1.35) {
     const start = points[0];
     const end = points[points.length - 1];
     return {

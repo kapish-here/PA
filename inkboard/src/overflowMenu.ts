@@ -21,11 +21,28 @@ function menuButton(label: string, shortcut: string | null, testId: string, onSe
     hint.textContent = shortcut;
     button.append(hint);
   }
-  button.addEventListener("click", (event) => {
+  let handledByPointer = false;
+  const activate = (event: Event) => {
     event.preventDefault();
     event.stopPropagation();
     onSelect();
     document.querySelector<HTMLElement>(".App-toolbar__extra-tools-trigger")?.click();
+  };
+  button.addEventListener("pointerup", (event) => {
+    if (event.pointerType === "mouse" && event.button !== 0) {
+      return;
+    }
+    handledByPointer = true;
+    activate(event);
+  });
+  button.addEventListener("click", (event) => {
+    if (handledByPointer) {
+      handledByPointer = false;
+      event.preventDefault();
+      event.stopPropagation();
+      return;
+    }
+    activate(event);
   });
   return button;
 }
