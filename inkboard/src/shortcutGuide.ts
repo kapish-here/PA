@@ -15,6 +15,13 @@ export const SHORTCUT_AUDIT: ShortcutRow[] = [
     note: "Taken from the Excalidraw 0.18.1 help sheet. Plain letters and digits are delivered on iPad.",
   },
   {
+    action: "Draw to shape",
+    mac: "Shift+X",
+    ipad: "Shift+X",
+    status: "works",
+    note: "Turns on freehand drawing that snaps a clear rectangle, ellipse, diamond, line, or arrow. Shift+X does not use Command, so iPadOS does not reserve it. Unclear strokes stay as freehand.",
+  },
+  {
     action: "Hand, frame, laser, lock tool",
     mac: "H, F, K, Q",
     ipad: "H, F, K, Q",
@@ -30,10 +37,10 @@ export const SHORTCUT_AUDIT: ShortcutRow[] = [
   },
   {
     action: "Undo / redo",
-    mac: "Cmd+Z / Cmd+Shift+Z",
-    ipad: "Cmd+Z / Cmd+Shift+Z, or Ctrl+Z / Ctrl+Shift+Z",
-    status: "works",
-    note: "On iPad, Command arrives as metaKey. Control is rewritten to the modifier Excalidraw expects.",
+    mac: "Cmd+Z / Cmd+R or Cmd+Shift+Z",
+    ipad: "Cmd+Z / Cmd+R, or Ctrl+Z / Ctrl+R / Cmd+Shift+Z",
+    status: "fallback",
+    note: "Cmd+R redoes the last undo. In a regular Safari tab, Safari may still reserve Cmd+R for reload, so the Home Screen app or Ctrl+R / Cmd+Shift+Z is the reliable redo.",
   },
   {
     action: "Cut / copy / paste / select all",
@@ -79,10 +86,10 @@ export const SHORTCUT_AUDIT: ShortcutRow[] = [
   },
   {
     action: "Zoom in / out / reset",
-    mac: "Cmd++ / Cmd+- / Cmd+0",
-    ipad: "Same, Ctrl equivalents, or pinch",
-    status: "fallback",
-    note: "Safari page zoom uses the same chords. Pinch-zoom on the canvas remains available.",
+    mac: "Cmd+= / Cmd+- / Cmd+0",
+    ipad: "Same, Ctrl+= / Ctrl+- / Ctrl+0, or trackpad pinch",
+    status: "works",
+    note: "Inkboard zooms the canvas and blocks Safari page zoom. Trackpad pinch uses wheel events with Control, and Safari gesture events zoom around the pointer.",
   },
   {
     action: "Zoom to fit / selection",
@@ -145,7 +152,7 @@ export const SHORTCUT_AUDIT: ShortcutRow[] = [
     mac: "Cmd+L, T, W, R, H, Space, Tab",
     ipad: "Often never delivered to the web app",
     status: "reserved",
-    note: "iPadOS keeps Cmd+H, Cmd+Space, Cmd+Tab, and Cmd+W. Safari keeps Cmd+L, Cmd+T, and Cmd+R. Use the letter tools, menus, and Control fallbacks. Boards autosave if the page reloads or closes.",
+    note: "iPadOS keeps Cmd+H, Cmd+Space, Cmd+Tab, and Cmd+W. Safari keeps Cmd+L, Cmd+T, and may keep Cmd+R for reload in a browser tab. Use the letter tools, menus, and Control fallbacks. Boards autosave if the page reloads or closes.",
   },
   {
     action: "Focus after taps",

@@ -1,5 +1,6 @@
 const SCROLLABLE_SELECTOR = [
   ".ink-drawer",
+  ".ink-modal",
   ".dropdown-menu",
   ".excalidraw-modal-container",
   ".Modal",
@@ -20,10 +21,6 @@ function isScrollableTarget(target: EventTarget | null): boolean {
 }
 
 export function installIpadShellGuards(): () => void {
-  const preventPageGesture = (event: Event) => {
-    event.preventDefault();
-  };
-
   const preventBounce = (event: TouchEvent) => {
     if (event.touches.length === 0) {
       return;
@@ -40,13 +37,9 @@ export function installIpadShellGuards(): () => void {
     }
   };
 
-  document.addEventListener("gesturestart", preventPageGesture, { passive: false });
-  document.addEventListener("gesturechange", preventPageGesture, { passive: false });
   document.addEventListener("touchmove", preventBounce, { passive: false });
 
   return () => {
-    document.removeEventListener("gesturestart", preventPageGesture);
-    document.removeEventListener("gesturechange", preventPageGesture);
     document.removeEventListener("touchmove", preventBounce);
   };
 }

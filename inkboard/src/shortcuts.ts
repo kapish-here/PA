@@ -246,7 +246,7 @@ export function installFocusKeeper(): () => void {
     if (isTypingTarget(target)) {
       return;
     }
-    if (target.closest(".ink-drawer, .ink-guide, [role='dialog'], .excalidraw-modal-container")) {
+    if (target.closest(".ink-drawer, .ink-guide, .ink-modal, [role='dialog'], .excalidraw-modal-container")) {
       return;
     }
     window.setTimeout(() => {
@@ -254,7 +254,7 @@ export function installFocusKeeper(): () => void {
       if (active instanceof HTMLElement && isTypingTarget(active)) {
         return;
       }
-      if (active instanceof HTMLElement && active.closest(".ink-drawer, .ink-guide")) {
+      if (active instanceof HTMLElement && active.closest(".ink-drawer, .ink-guide, .ink-modal")) {
         return;
       }
       focusExcalidraw();
@@ -263,7 +263,7 @@ export function installFocusKeeper(): () => void {
 
   const onWindowFocus = () => {
     const active = document.activeElement;
-    if (active instanceof HTMLElement && (isTypingTarget(active) || active.closest(".ink-drawer, .ink-guide"))) {
+    if (active instanceof HTMLElement && (isTypingTarget(active) || active.closest(".ink-drawer, .ink-guide, .ink-modal"))) {
       return;
     }
     focusExcalidraw();

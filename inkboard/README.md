@@ -12,6 +12,10 @@ npm run preview
 
 On iPad, open the app in Safari, then Share → Add to Home Screen. After the first load, the service worker keeps the app and fonts available offline.
 
+## Generate
+
+Draw to shape (`Shift+X`) and Mermaid to Excalidraw run offline. Wireframe to code, Text to diagram, and Text to code call `/api/ai`, which reads `GROQ_API_KEY` on the server. If that secret is unset, the same dialogs still work with Grok Bot copy and paste-back, or with a key saved in AI Settings.
+
 ## Local data
 
 - Boards auto-save to IndexedDB. On launch the app asks for persistent storage.

@@ -4,8 +4,23 @@ import { fileURLToPath } from "node:url";
 import react from "@vitejs/plugin-react";
 import { defineConfig, type Plugin } from "vite";
 import { VitePWA } from "vite-plugin-pwa";
+// @ts-expect-error The preview API is plain JavaScript shared with server.mjs.
+import { handleAiRequest } from "./server/ai.mjs";
 
 const root = dirname(fileURLToPath(import.meta.url));
+
+function aiApiPlugin(): Plugin {
+  const attach = (server: { middlewares: { use: (path: string, handler: (req: unknown, res: unknown) => void) => void } }) => {
+    server.middlewares.use("/api/ai", (req, res) => {
+      void handleAiRequest(req, res);
+    });
+  };
+  return {
+    name: "inkboard-ai-api",
+    configureServer: attach,
+    configurePreviewServer: attach,
+  };
+}
 
 function copyExcalidrawFonts(): Plugin {
   const copy = () => {
@@ -28,6 +43,7 @@ function copyExcalidrawFonts(): Plugin {
 export default defineConfig({
   plugins: [
     react(),
+    aiApiPlugin(),
     copyExcalidrawFonts(),
     VitePWA({
       registerType: "autoUpdate",
@@ -74,8 +90,9 @@ export default defineConfig({
       },
       workbox: {
         navigateFallback: "/index.html",
+        navigateFallbackDenylist: [/^\/api\//],
         globPatterns: ["**/*.{js,css,html,ico,png,svg,woff2,webmanifest,json}"],
-        maximumFileSizeToCacheInBytes: 4 * 1024 * 1024,
+        maximumFileSizeToCacheInBytes: 8 * 1024 * 1024,
         runtimeCaching: [
           {
             urlPattern: ({ url }) => url.pathname.startsWith("/fonts/"),
